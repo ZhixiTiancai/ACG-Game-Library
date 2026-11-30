@@ -9,11 +9,12 @@ from PySide6.QtCore import Qt, QSize, Signal, QRectF, QTimer, QEvent, QSignalBlo
 from PySide6.QtGui import QPixmap, QImageReader, QPainter, QPainterPath, QColor, QPen
 from PySide6.QtWidgets import (QWidget, QFrame, QLabel, QPushButton, QVBoxLayout,
     QHBoxLayout, QGridLayout, QScrollArea, QLineEdit, QInputDialog, QFileDialog, QComboBox,
-    QListView, QSizePolicy)
+    QListView, QSizePolicy, QMenu, QMessageBox)
 
 from acg_core import GAMES
 from library_store import UNCATEGORIZED
 from appearance import theme_palette
+from preview_images import soft_preview
 
 
 def text(value, style='', wrap=False):
@@ -46,6 +47,7 @@ class Photo(QLabel):
     def __init__(self, large=False):
         super().__init__()
         self.original = QPixmap()
+        self.blurred = None
         self.large = large
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(80, 150 if large else 100)
@@ -55,6 +57,7 @@ class Photo(QLabel):
 
     def load(self, path):
         self.original = QPixmap()
+        self.blurred = None
         if path and Path(path).is_file():
             reader = QImageReader(str(path)); reader.setAutoTransform(True)
             size = reader.size()
@@ -79,7 +82,12 @@ class Photo(QLabel):
         painter.fillPath(shape, QColor(palette['input']))
         painter.save(); painter.setClipPath(shape)
         if not self.original.isNull():
-            scaled = self.original.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            image = self.original
+            if self.window().property('showModPreviews') is False:
+                if self.blurred is None:
+                    self.blurred = QPixmap.fromImage(soft_preview(self.original.toImage()))
+                image = self.blurred
+            scaled = image.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
             painter.drawPixmap((self.width() - scaled.width()) // 2, (self.height() - scaled.height()) // 2, scaled)
         else:
             painter.setPen(QColor(palette['muted']))
@@ -217,11 +225,54 @@ class LibraryView(QWidget):
             v.addWidget(text(f'{count} 个模组' + ('  ·  默认' if cat['id'] == UNCATEGORIZED else ''), 'muted'))
             for child in button.findChildren(QWidget): child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             button.clicked.connect(lambda _, key=cat['id']: self.select_category(key))
+            if cat['id'] != UNCATEGORIZED:
+                button.setToolTip(f'{cat["name"]}\n右键可重命名或删除分类')
+                button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                button.customContextMenuRequested.connect(
+                    lambda pos, key=cat['id'], card=button: self.category_menu(key, card.mapToGlobal(pos)))
             self.category_buttons[cat['id']] = button; self.categories_row.addWidget(button)
         if not self.category_buttons:
             empty = text('没有匹配的分类', 'muted'); empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.categories_row.addWidget(empty)
         self.categories_row.addStretch()
+
+    def category_menu(self, category_id, position):
+        menu = QMenu(self)
+        rename = menu.addAction('重命名…')
+        delete = menu.addAction('删除分类…')
+        rename.triggered.connect(lambda: self.rename_category(category_id))
+        delete.triggered.connect(lambda: self.delete_category(category_id))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(position)
+
+    def rename_category(self, category_id):
+        current = self.store.category_name(self.game, category_id)
+        name, accepted = QInputDialog.getText(self, '重命名分类', '新的分类名称', text=current)
+        if not accepted:
+            return
+        try:
+            self.store.rename_category(self.game, category_id, name)
+            self.refresh()
+            self.message.emit('分类名称已更新。', False)
+        except (OSError, ValueError) as error:
+            self.message.emit(str(error), True)
+
+    def delete_category(self, category_id):
+        name = self.store.category_name(self.game, category_id)
+        prompt = f'删除「{name}」？其中的模组会移到「未分类」，文件会保留。'
+        buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        reply = QMessageBox.question(self, '删除分类', prompt, buttons, QMessageBox.StandardButton.No)
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            moved = self.store.delete_category(self.game, category_id)
+            if self.category == category_id:
+                self.select_category(UNCATEGORIZED)
+                self.category_search.clear()
+            self.refresh()
+            self.message.emit(f'分类已删除，移回未分类 {moved} 个模组。', False)
+        except (OSError, ValueError) as error:
+            self.message.emit(str(error), True)
 
     def select_category(self, category):
         self.category = category

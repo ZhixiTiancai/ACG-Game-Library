@@ -32,6 +32,62 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.store.add_category('SRMI', '知更鸟')
         self.assertEqual(len(LibraryStore(self.store.base).categories('SRMI')), 2)
 
+    def test_category_sharing_round_trip_only_exports_names(self):
+        robin = self.store.import_zip('SRMI', archive(self.root / 'sample.zip'))
+        original = self.store.add_category('SRMI', '角色')
+        self.store.update('SRMI', robin['id'], category_id=original['id'], favorite=True)
+        self.store.add_category('ZZMI', '界面')
+        self.store.add_category('EFMI', 'Saber')
+        sharing_file = self.root / '分类.json'
+        self.assertEqual(self.store.export_categories(sharing_file), 3)
+        payload = json.loads(sharing_file.read_text(encoding='utf-8'))
+        self.assertEqual(set(payload), {'format', 'version', 'categories'})
+        self.assertEqual(payload['categories'], {'SRMI': ['角色'], 'ZZMI': ['界面'], 'EFMI': ['Saber']})
+
+        receiving = LibraryStore(self.root / 'receiving')
+        existing = receiving.add_category('EFMI', 'saber')
+        self.assertEqual(receiving.import_categories(sharing_file), (2, 1))
+        self.assertEqual(receiving.import_categories(sharing_file), (0, 3))
+        self.assertEqual(receiving.categories('EFMI')[1], existing)
+        self.assertEqual(receiving.mods('SRMI'), [])
+        self.assertEqual(LibraryStore(receiving.base).categories('SRMI')[1]['name'], '角色')
+
+        payload['categories'] = {'SRMI': ['应当跳过'], 'ZZMI': [False]}
+        sharing_file.write_text(json.dumps(payload), encoding='utf-8')
+        with self.assertRaises(ValueError):
+            receiving.import_categories(sharing_file)
+        self.assertEqual([cat['name'] for cat in receiving.categories('SRMI')], ['未分类', '角色'])
+
+    def test_rename_and_delete_category_preserve_mod_and_deployment(self):
+        record = self.store.import_zip('SRMI', archive(self.root / 'sample.zip'))
+        category_id = self.store.add_category('SRMI', '旧名')['id']
+        self.store.add_category('SRMI', '已存在')
+        self.store.update('SRMI', record['id'], category_id=category_id, favorite=True)
+        target = self.target()
+        self.store.set_enabled('SRMI', record['id'], True, target)
+        before = self.store.get('SRMI', record['id'])
+        self.store.rename_category('SRMI', category_id, '新名')
+        self.assertEqual(self.store.category_name('SRMI', category_id), '新名')
+        self.assertEqual(self.store.get('SRMI', record['id']), before)
+        with self.assertRaises(ValueError):
+            self.store.rename_category('SRMI', category_id, '已存在')
+        with self.assertRaises(ValueError):
+            self.store.delete_category('SRMI', UNCATEGORIZED)
+
+        with patch.object(self.store, 'save', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                self.store.delete_category('SRMI', category_id)
+        self.assertEqual(self.store.get('SRMI', record['id']), before)
+        self.assertEqual(self.store.category_name('SRMI', category_id), '新名')
+
+        self.assertEqual(self.store.delete_category('SRMI', category_id), 1)
+        after = LibraryStore(self.store.base)
+        self.assertNotIn(category_id, [cat['id'] for cat in after.categories('SRMI')])
+        self.assertEqual(after.get('SRMI', record['id']), dict(before, category_id=UNCATEGORIZED))
+        self.assertTrue(after.is_enabled('SRMI', record['id']))
+        self.assertTrue(self.store.absolute('SRMI', record['folder']).is_dir())
+        self.store.set_enabled('SRMI', record['id'], False)
+
     def test_zip_import_copy_and_metadata_persistence(self):
         source = archive(self.root / 'sample.zip'); before = hashlib.sha256(source.read_bytes()).hexdigest()
         record = self.store.import_zip('SRMI', source)

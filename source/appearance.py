@@ -106,6 +106,9 @@ QComboBox#categoryPicker QListView#categoryOptions {{
 QListView#categoryOptions::item {{min-height:24px; padding:6px 12px;}}
 QListView#categoryOptions::item:selected {{background:{selected}; color:{p['text']};}}
 QListView#categoryOptions::item:hover {{background:{p['hover']}; color:{p['text']};}}
+QMenu {{background:{p['panel']}; border:1px solid {border}; padding:4px;}}
+QMenu::item {{padding:8px 18px;}}
+QMenu::item:selected {{background:{selected}; color:{p['text']};}}
 QPushButton#categoryButton {{text-align:left;background:{rgba(p['card'],opacity)};border:1px solid {border};border-radius:12px;padding:0;}}
 QPushButton#categoryButton:checked {{background:{rgba(selected,max(.55,opacity))};border-color:{accent};}}
 QPushButton#categoryButton:hover {{border-color:{accent};}}

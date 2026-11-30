@@ -8,7 +8,7 @@ import sys
 import uuid
 import json
 
-from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSize
+from PySide6.QtCore import Qt, QThread, Signal, QTimer, QSize, QSignalBlocker
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
 
 from acg_core import VERSION, GAMES, Settings, app_root, inspect_installation, discover_installations, open_xxmi, LaunchCancelled
 from library_store import LibraryStore
-from library_ui import LibraryView, ModDetailPage
+from library_ui import LibraryView, ModDetailPage, Photo
 from appearance import THEMES, theme_style, theme_palette, BackgroundSurface, read_background
 from update_ui import UpdatePanel
 
@@ -171,6 +171,7 @@ class Window(QMainWindow):
     def __init__(self, settings: Settings, scan=True):
         super().__init__()
         self.settings = settings
+        self.setProperty('showModPreviews', settings.values['show_mod_previews'])
         self.store = LibraryStore(Path(settings.values['library_root']))
         for game in GAMES:
             self.store.normalize_library(game)
@@ -330,6 +331,23 @@ class Window(QMainWindow):
         self.clear_background_button = QPushButton('清除背景'); self.clear_background_button.clicked.connect(self.clear_background); background_row.addWidget(self.clear_background_button)
         layout.addLayout(background_row)
         layout.addWidget(label('支持 PNG、JPEG、WebP、BMP，最大 40 MB；自动居中填充。设置即时生效并自动保存。', 'tiny', True))
+        self.preview_visibility = QCheckBox('展示模组预览图')
+        self.preview_visibility.setChecked(self.settings.values['show_mod_previews'])
+        self.preview_visibility.toggled.connect(self.set_preview_visibility)
+        layout.addWidget(self.preview_visibility)
+        layout.addWidget(label('关闭后，所有游戏的模组封面和详情大图都会柔化模糊。', 'tiny', True))
+        panel, layout = self.panel(); contents.addWidget(panel)
+        head = row()
+        head.addWidget(label('分类分享', 'sectionTitle'))
+        head.addStretch()
+        self.category_export_button = QPushButton('导出分类')
+        self.category_export_button.clicked.connect(self.export_categories)
+        head.addWidget(self.category_export_button)
+        self.category_import_button = QPushButton('导入分类')
+        self.category_import_button.clicked.connect(self.import_categories)
+        head.addWidget(self.category_import_button)
+        layout.addLayout(head)
+        layout.addWidget(label('分享各游戏的分类名称。导入会补充缺少的分类并跳过同名分类。', 'muted', True))
         self.update_panel=UpdatePanel(self.settings,self.persist)
         self.update_panel.message.connect(self.notify); self.update_panel.installing.connect(self.close)
         contents.addWidget(self.update_panel)
@@ -361,6 +379,40 @@ class Window(QMainWindow):
         heading = row(); heading.addWidget(label('ACG Game Library', 'sectionTitle')); heading.addStretch(); heading.addWidget(label(f'v{VERSION} · 本地整理版', 'muted')); layout.addLayout(heading)
         layout.addWidget(label('本地 ZIP 导入、文件夹刷新、独立分类、3:4 封面、重命名与收藏。\n封面保存为模组文件夹里的 preview.jpg；各模组可独立使用或停用。', 'muted', True))
         contents.addStretch()
+
+    def set_preview_visibility(self, visible):
+        previous = self.settings.values['show_mod_previews']
+        self.settings.values['show_mod_previews'] = visible
+        if not self.persist():
+            self.settings.values['show_mod_previews'] = previous
+            with QSignalBlocker(self.preview_visibility):
+                self.preview_visibility.setChecked(previous)
+            return
+        self.setProperty('showModPreviews', visible)
+        for photo in self.findChildren(Photo):
+            photo.update()
+
+    def export_categories(self):
+        filename, _ = QFileDialog.getSaveFileName(
+            self, '导出分类', 'ACG-分类.json', '分类文件 (*.json)')
+        if filename:
+            try:
+                count = self.store.export_categories(filename)
+            except (OSError, ValueError) as error:
+                self.notify(f'导出分类失败：{error}', True)
+            else:
+                self.notify(f'已导出 {count} 个分类。')
+
+    def import_categories(self):
+        filename, _ = QFileDialog.getOpenFileName(self, '导入分类', '', '分类文件 (*.json)')
+        if filename:
+            try:
+                added, skipped = self.store.import_categories(filename)
+            except (OSError, ValueError) as error:
+                self.notify(f'导入分类未完成：{error}', True)
+            else:
+                self.notify(f'已导入 {added} 个分类，跳过 {skipped} 个同名分类。')
+            self.library_view.render_categories()
 
     def apply_appearance(self):
         values = self.settings.values

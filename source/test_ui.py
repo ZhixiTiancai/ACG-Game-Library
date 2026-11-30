@@ -4,9 +4,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QColor
+from PySide6.QtWidgets import QApplication, QMessageBox, QMenu
+from PySide6.QtCore import Qt, QPoint
+from PySide6.QtGui import QImage, QColor, QPainter
 from PySide6.QtTest import QTest
 
 from acg_core import Settings, inspect_installation
@@ -15,7 +15,7 @@ from test_library import archive
 from test_core import fixture
 from library_store import UNCATEGORIZED
 from appearance import THEMES, theme_palette
-from library_ui import category_sort_key
+from library_ui import category_sort_key, Photo
 from updater import Release
 
 
@@ -24,6 +24,95 @@ class UiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyle('Fusion'); cls.app.setStyleSheet(STYLE)
+
+    def test_global_preview_blur_renders_in_list_and_detail_and_persists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            w = Window(Settings(root), scan=False)
+            original = root / 'stripes.png'
+            stripes = QImage(180, 240, QImage.Format.Format_RGB32)
+            stripes.fill(Qt.GlobalColor.black)
+            painter = QPainter(stripes)
+            for left in range(0, 180, 36):
+                painter.fillRect(left, 0, 18, 240, QColor('white'))
+            painter.end()
+            self.assertTrue(stripes.save(str(original)))
+            sample = archive(root / 'sample.zip')
+            mods = {}
+            for game in ['SRMI', 'ZZMI']:
+                mod_id = w.store.import_zip(game, sample)['id']
+                w.store.set_preview(game, mod_id, original)
+                mods[game] = mod_id
+            w.library_view.refresh()
+            w.show()
+            self.app.processEvents()
+
+            def lightness_span(photo):
+                image = photo.grab().toImage()
+                levels = [image.pixelColor(x, image.height() // 2).lightness()
+                          for x in range(image.width() // 4, image.width() * 3 // 4)]
+                return max(levels) - min(levels)
+
+            card = w.library_view.mod_buttons[mods['SRMI']].findChild(Photo)
+            self.assertGreater(lightness_span(card), 200)
+            w.navigate(1)
+            w.preview_visibility.click()
+            w.navigate(0)
+            self.assertLess(lightness_span(card), 35)
+            w.show_detail(mods['SRMI'])
+            self.app.processEvents()
+            self.assertLess(lightness_span(w.detail.photo), 35)
+            w.select_game('ZZMI')
+            other_card = w.library_view.mod_buttons[mods['ZZMI']].findChild(Photo)
+            self.assertLess(lightness_span(other_card), 35)
+            w.close()
+
+            reopened = Window(Settings(root), scan=False)
+            reopened.show()
+            self.app.processEvents()
+            self.assertFalse(reopened.preview_visibility.isChecked())
+            card = reopened.library_view.mod_buttons[mods['ZZMI']].findChild(Photo)
+            self.assertLess(lightness_span(card), 35)
+            reopened.preview_visibility.click()
+            self.assertGreater(lightness_span(card), 200)
+            reopened.close()
+
+    def test_category_sharing_buttons_and_context_menu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            w = Window(Settings(root), scan=False)
+            view = w.library_view
+            category_id = w.store.add_category('SRMI', '原名称')['id']
+            view.refresh()
+            w.show()
+            w.navigate(1)
+            sharing_file = root / '分类.json'
+            with patch('main.QFileDialog.getSaveFileName', return_value=(str(sharing_file), '')):
+                w.category_export_button.click()
+            self.assertTrue(sharing_file.is_file())
+            w.navigate(0)
+            view.select_category(category_id)
+            view.category_buttons[category_id].customContextMenuRequested.emit(QPoint(10, 10))
+            menu = self.app.activePopupWidget()
+            self.assertIsInstance(menu, QMenu)
+            with patch('library_ui.QInputDialog.getText', return_value=('改名后', True)):
+                menu.actions()[0].trigger()
+            menu.close()
+            self.assertEqual(view.category_title.text(), '改名后')
+            view.category_buttons[category_id].customContextMenuRequested.emit(QPoint(10, 10))
+            menu = self.app.activePopupWidget()
+            self.assertIsInstance(menu, QMenu)
+            with patch('library_ui.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+                menu.actions()[1].trigger()
+            menu.close()
+            self.assertNotIn(category_id, view.category_buttons)
+            self.assertEqual(view.category, UNCATEGORIZED)
+            w.navigate(1)
+            with patch('main.QFileDialog.getOpenFileName', return_value=(str(sharing_file), '')):
+                w.category_import_button.click()
+            self.assertEqual([cat['name'] for cat in w.store.categories('SRMI')], ['未分类', '原名称'])
+            self.assertEqual(len(view.category_buttons), 2)
+            w.close()
 
     def test_update_panel_check_download_and_install_controls(self):
         with tempfile.TemporaryDirectory() as tmp:

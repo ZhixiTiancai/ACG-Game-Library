@@ -17,6 +17,17 @@ from preview_images import save_portrait
 
 UNCATEGORIZED = 'uncategorized'
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
+CATEGORY_FILE_FORMAT = 'acg-game-library-categories'
+CATEGORY_FILE_LIMIT = 1024 * 1024
+
+
+def category_label(name):
+    if not isinstance(name, str):
+        raise ValueError('分类名称必须是文字。')
+    name = name.strip()
+    if not name or len(name) > 40:
+        raise ValueError('分类名称须为 1–40 个字符。')
+    return name
 
 
 class LibraryStore:
@@ -84,9 +95,7 @@ class LibraryStore:
         return next((c['name'] for c in self.categories(game) if c['id'] == category), '未分类')
 
     def add_category(self, game, name):
-        name = name.strip()
-        if not name or len(name) > 40:
-            raise ValueError('分类名称须为 1–40 个字符。')
+        name = category_label(name)
         if any(c['name'].casefold() == name.casefold() for c in self.categories(game)):
             raise ValueError('这个分类名称已经存在。')
         cat = {'id': uuid.uuid4().hex, 'name': name}
@@ -96,6 +105,119 @@ class LibraryStore:
         except Exception:
             self.load(game)['categories'].remove(cat); raise
         return cat
+
+    def _custom_category(self, game, category_id):
+        if category_id == UNCATEGORIZED:
+            raise ValueError('「未分类」是默认分类，不能重命名或删除。')
+        for category in self.load(game)['categories']:
+            if category['id'] == category_id:
+                return category
+        raise ValueError('找不到这个分类。')
+
+    def rename_category(self, game, category_id, name):
+        category = self._custom_category(game, category_id)
+        name = category_label(name)
+        if any(other['id'] != category_id and other['name'].casefold() == name.casefold()
+               for other in self.categories(game)):
+            raise ValueError('这个分类名称已经存在。')
+        previous = category['name']
+        if previous == name:
+            return
+        category['name'] = name
+        try:
+            self.save(game)
+        except (OSError, ValueError):
+            category['name'] = previous
+            raise
+
+    def delete_category(self, game, category_id):
+        category = self._custom_category(game, category_id)
+        data = self.load(game)
+        index = data['categories'].index(category)
+        moved = [mod for mod in data['mods'] if mod['category_id'] == category_id]
+        data['categories'].pop(index)
+        for mod in moved:
+            mod['category_id'] = UNCATEGORIZED
+        try:
+            self.save(game)
+        except (OSError, ValueError):
+            data['categories'].insert(index, category)
+            for mod in moved:
+                mod['category_id'] = category_id
+            raise
+        return len(moved)
+
+    def export_categories(self, destination):
+        groups = {}
+        for game in GAMES:
+            categories = self.categories(game)
+            if game in self.errors:
+                raise ValueError(self.errors[game])
+            groups[game] = [category['name'] for category in categories
+                            if category['id'] != UNCATEGORIZED]
+        payload = json.dumps({'format': CATEGORY_FILE_FORMAT, 'version': 1, 'categories': groups},
+                             ensure_ascii=False, indent=2).encode('utf-8')
+        if len(payload) > CATEGORY_FILE_LIMIT:
+            raise ValueError('分类文件不能超过 1 MB。')
+        destination = Path(destination)
+        if destination.name.casefold() in {'.acg-library.json', 'settings.json'}:
+            raise ValueError('请为分类分享文件选择其他名称。')
+        temporary = destination.with_name(f'.acg-categories-{uuid.uuid4().hex}.tmp')
+        try:
+            temporary.write_bytes(payload)
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return sum(map(len, groups.values()))
+
+    def import_categories(self, source):
+        with Path(source).open('rb') as stream:
+            payload = stream.read(CATEGORY_FILE_LIMIT + 1)
+        if len(payload) > CATEGORY_FILE_LIMIT:
+            raise ValueError('分类文件不能超过 1 MB。')
+        try:
+            document = json.loads(payload.decode('utf-8-sig'))
+        except (ValueError, RecursionError) as error:
+            raise ValueError('无法读取分类文件，请选择 ACG Game Library 导出的 JSON。') from error
+        if (not isinstance(document, dict) or document.get('format') != CATEGORY_FILE_FORMAT
+                or type(document.get('version')) is not int or document['version'] != 1
+                or not isinstance(document.get('categories'), dict)):
+            raise ValueError('这不是受支持的 ACG Game Library 分类文件。')
+
+        pending = {}
+        skipped = 0
+        for game, names in document['categories'].items():
+            if game not in GAMES or not isinstance(names, list):
+                raise ValueError('分类文件中的游戏或分类列表无效。')
+            categories = self.categories(game)
+            if game in self.errors:
+                raise ValueError(self.errors[game])
+            known = {category['name'].strip().casefold() for category in categories}
+            pending[game] = []
+            for value in names:
+                name = category_label(value)
+                name.encode('utf-8')
+                key = name.casefold()
+                if key in known:
+                    skipped += 1
+                    continue
+                known.add(key)
+                pending[game].append({'id': uuid.uuid4().hex, 'name': name})
+
+        added = 0
+        for game, new_categories in pending.items():
+            if not new_categories:
+                continue
+            categories = self.load(game)['categories']
+            previous_length = len(categories)
+            categories.extend(new_categories)
+            try:
+                self.save(game)
+            except (OSError, ValueError) as error:
+                del categories[previous_length:]
+                raise ValueError(f'已导入 {added} 个分类。保存 {game} 失败，可重新导入：{error}') from error
+            added += len(new_categories)
+        return added, skipped
 
     def get(self, game, mod_id):
         return next((copy.deepcopy(m) for m in self.load(game)['mods'] if m['id'] == mod_id), None)
