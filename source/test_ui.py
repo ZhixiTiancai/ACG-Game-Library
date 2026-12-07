@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication, QMessageBox, QMenu
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QMenu
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QImage, QColor, QPainter
 from PySide6.QtTest import QTest
@@ -15,7 +15,7 @@ from test_library import archive
 from test_core import fixture
 from library_store import UNCATEGORIZED
 from appearance import THEMES, theme_palette
-from library_ui import category_sort_key, Photo, CategoryPickerDialog
+from library_ui import category_sort_key, Photo, CategoryPickerDialog, CategoryIconDialog
 from updater import Release
 
 
@@ -24,6 +24,62 @@ class UiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyle('Fusion'); cls.app.setStyleSheet(STYLE)
+
+    def test_category_icon_selection_syncs_both_views_and_stays_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = Settings(root)
+            local_icons = root / 'test-icons'
+            settings.values['category_icon_source'] = str(local_icons)
+            image = QImage(80, 80, QImage.Format.Format_RGB32)
+            image.fill(QColor('#cb4350'))
+            for game, name in [('SRMI', '演示'), ('ZZMI', '别的游戏')]:
+                folder = local_icons / game / '头像'
+                folder.mkdir(parents=True)
+                self.assertTrue(image.save(str(folder / f'{name}__1.png')))
+
+            w = Window(settings, scan=False)
+            view = w.library_view
+            category = w.store.add_category('SRMI', '测试分类')
+            mod = w.store.import_zip('SRMI', archive(root / 'mod.zip'))
+            view.refresh()
+            w.show()
+            self.app.processEvents()
+
+            card = view.category_buttons[category['id']]
+            card.customContextMenuRequested.emit(card.rect().center())
+            menu = self.app.activePopupWidget()
+            next(action for action in menu.actions() if action.text() == '选择图标…').trigger()
+            menu.close()
+            dialog = view.findChild(CategoryIconDialog)
+            QTest.qWait(60)
+            self.assertEqual(dialog.grid.count(), 1)
+            item = dialog.grid.item(0)
+            self.assertEqual(item.text(), '演示')
+            QTest.mouseClick(dialog.grid.viewport(), Qt.MouseButton.LeftButton,
+                             pos=dialog.grid.visualItemRect(item).center())
+            self.assertFalse(dialog.isVisible())
+            self.assertEqual(w.store.categories('SRMI')[1]['icon'], '头像/演示__1.png')
+            self.assertEqual(len(w.store.categories('ZZMI')), 1)
+            card = view.category_buttons[category['id']]
+            self.assertTrue(any(label.pixmap() and not label.pixmap().isNull()
+                                for label in card.findChildren(QLabel)))
+
+            w.show_detail(mod['id'])
+            w.detail.category_button.click()
+            picker = w.detail.findChild(CategoryPickerDialog)
+            chosen = next(picker.grid.item(i) for i in range(picker.grid.count())
+                          if picker.grid.item(i).text() == '测试分类')
+            self.assertEqual(chosen.icon().pixmap(32, 32).toImage().pixelColor(16, 16).name(), '#cb4350')
+            picker.reject()
+            sharing = root / 'share.json'
+            w.store.export_categories(sharing)
+            self.assertNotIn('演示__1.png', sharing.read_text(encoding='utf8'))
+            reloaded = type(w.store)(w.store.base)
+            self.assertEqual(reloaded.categories('SRMI')[1]['icon'], '头像/演示__1.png')
+            view.reset_category_icon('SRMI', category['id'])
+            self.assertNotIn('icon', w.store.categories('SRMI')[1])
+            w.close()
 
     def test_global_preview_blur_renders_in_list_and_detail_and_persists(self):
         with tempfile.TemporaryDirectory() as tmp:

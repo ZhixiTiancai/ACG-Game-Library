@@ -53,8 +53,16 @@ class LibraryStore:
                     raise ValueError('索引结构不正确')
                 cats, seen = data['categories'], {UNCATEGORIZED}
                 for cat in saved['categories']:
-                    if isinstance(cat, dict) and isinstance(cat.get('id'), str) and isinstance(cat.get('name'), str) and cat['id'] not in seen and cat['name'].strip():
-                        cats.append({'id': cat['id'], 'name': cat['name']}); seen.add(cat['id'])
+                    if not isinstance(cat, dict):
+                        continue
+                    icon = cat.get('icon')
+                    if cat.get('id') == UNCATEGORIZED and isinstance(icon, str) and icon:
+                        cats[0]['icon'] = icon
+                    if isinstance(cat.get('id'), str) and isinstance(cat.get('name'), str) and cat['id'] not in seen and cat['name'].strip():
+                        record = {'id': cat['id'], 'name': cat['name']}
+                        if isinstance(icon, str) and icon:
+                            record['icon'] = icon
+                        cats.append(record); seen.add(cat['id'])
                 ids = set()
                 for mod in saved['mods']:
                     if not isinstance(mod, dict) or not all(isinstance(mod.get(k), str) for k in ['id', 'name', 'folder']):
@@ -93,6 +101,21 @@ class LibraryStore:
 
     def category_name(self, game, category):
         return next((c['name'] for c in self.categories(game) if c['id'] == category), '未分类')
+
+    def set_category_icon(self, game, category_id, reference):
+        category = next((item for item in self.load(game)['categories'] if item['id'] == category_id), None)
+        if category is None:
+            raise ValueError('找不到这个分类。')
+        previous = category.pop('icon', None)
+        if reference:
+            category['icon'] = reference
+        try:
+            self.save(game)
+        except (OSError, ValueError):
+            category.pop('icon', None)
+            if previous:
+                category['icon'] = previous
+            raise
 
     def add_category(self, game, name):
         name = category_label(name)

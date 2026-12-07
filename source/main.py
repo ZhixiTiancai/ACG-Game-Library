@@ -20,6 +20,7 @@ from library_store import LibraryStore
 from library_ui import LibraryView, ModDetailPage, Photo
 from appearance import THEMES, theme_style, theme_palette, BackgroundSurface, read_background
 from update_ui import UpdatePanel
+from category_icons import CategoryIcons
 
 
 STYLE = '''
@@ -171,6 +172,7 @@ class Window(QMainWindow):
     def __init__(self, settings: Settings, scan=True):
         super().__init__()
         self.settings = settings
+        self.category_icons = CategoryIcons(settings.values['category_icon_source'])
         self.setProperty('showModPreviews', settings.values['show_mod_previews'])
         self.store = LibraryStore(Path(settings.values['library_root']))
         for game in GAMES:
@@ -213,7 +215,7 @@ class Window(QMainWindow):
         self.stack = QStackedWidget(); body.addWidget(self.stack, 1)
         self.make_library(); self.make_settings()
         self.detail_origin = None
-        self.detail = ModDetailPage(self.store); self.stack.addWidget(self.detail)
+        self.detail = ModDetailPage(self.store, self.category_icons); self.stack.addWidget(self.detail)
         self.detail.back_requested.connect(self.back_to_category)
         self.detail.changed.connect(self.library_view.refresh)
         self.detail.usage_requested.connect(self.toggle_usage)
@@ -250,7 +252,7 @@ class Window(QMainWindow):
         return w, v
 
     def make_library(self):
-        self.library_view = LibraryView(self.store, self.game, self.open_library)
+        self.library_view = LibraryView(self.store, self.game, self.open_library, self.category_icons)
         self.library_view.open_detail.connect(self.show_detail)
         self.library_view.refresh_requested.connect(self.refresh_library)
         self.library_view.usage_requested.connect(self.toggle_usage)

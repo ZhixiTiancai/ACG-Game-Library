@@ -10,7 +10,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
-VERSION = '0.8.1'
+VERSION = '0.8.2'
 GAMES = {
     'SRMI': {'name': '崩坏：星穹铁道', 'short': '星穹铁道', 'en': 'HONKAI: STAR RAIL', 'color': '#ae9aff'},
     'ZZMI': {'name': '绝区零', 'short': '绝区零', 'en': 'ZENLESS ZONE ZERO', 'color': '#e8c36c'},
@@ -29,7 +29,7 @@ class Settings:
         self.values = {'schema': 1, 'game': 'SRMI', 'xxmi_root': '', 'scan_on_start': True,
                        'library_root': str(root / 'Library'), 'theme_color': 'purple',
                        'theme_transparency': 0, 'background_path': '', 'check_updates_on_start': True,
-                       'show_mod_previews': True}
+                       'show_mod_previews': True, 'category_icon_source': ''}
         self.load_error = ''
         if self.path.exists():
             try:
