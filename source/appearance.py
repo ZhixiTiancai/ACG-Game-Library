@@ -99,13 +99,13 @@ QFrame#panel, QFrame#emptyPanel {{background:{rgba(p['panel'],opacity)};}}
 QFrame#modCard {{background:{rgba(p['card'],opacity)};}}
 QFrame#divider {{background:{border};}}
 QLineEdit, QComboBox {{background:{rgba(p['input'],max(.5,opacity))};}}
-QComboBox#categoryPicker {{combobox-popup: 0;}}
-QComboBox#categoryPicker QListView#categoryOptions {{
-    background:{p['panel']}; color:{p['text']}; border:1px solid {border}; outline:0;
+QPushButton#categoryPicker {{text-align:left;}}
+QListWidget#categoryGrid {{
+    background:{p['input']}; color:{p['text']}; border:1px solid {border}; border-radius:8px; outline:0;
 }}
-QListView#categoryOptions::item {{min-height:24px; padding:6px 12px;}}
-QListView#categoryOptions::item:selected {{background:{selected}; color:{p['text']};}}
-QListView#categoryOptions::item:hover {{background:{p['hover']}; color:{p['text']};}}
+QListWidget#categoryGrid::item {{padding:7px 8px; border:1px solid transparent; border-radius:7px;}}
+QListWidget#categoryGrid::item:hover {{background:{p['hover']};}}
+QListWidget#categoryGrid::item:selected {{background:{selected}; color:{p['text']}; border-color:{p['focus']};}}
 QMenu {{background:{p['panel']}; border:1px solid {border}; padding:4px;}}
 QMenu::item {{padding:8px 18px;}}
 QMenu::item:selected {{background:{selected}; color:{p['text']};}}

@@ -5,11 +5,11 @@ from collections import Counter
 from functools import lru_cache
 from pypinyin import lazy_pinyin, Style
 
-from PySide6.QtCore import Qt, QSize, Signal, QRectF, QTimer, QEvent, QSignalBlocker
-from PySide6.QtGui import QPixmap, QImageReader, QPainter, QPainterPath, QColor, QPen
+from PySide6.QtCore import Qt, QSize, Signal, QRectF, QTimer, QEvent
+from PySide6.QtGui import QPixmap, QImageReader, QPainter, QPainterPath, QColor, QPen, QIcon
 from PySide6.QtWidgets import (QWidget, QFrame, QLabel, QPushButton, QVBoxLayout,
-    QHBoxLayout, QGridLayout, QScrollArea, QLineEdit, QInputDialog, QFileDialog, QComboBox,
-    QListView, QSizePolicy, QMenu, QMessageBox)
+    QHBoxLayout, QGridLayout, QScrollArea, QLineEdit, QInputDialog, QFileDialog, QDialog,
+    QListView, QListWidget, QListWidgetItem, QSizePolicy, QMenu, QMessageBox)
 
 from acg_core import GAMES
 from library_store import UNCATEGORIZED
@@ -32,6 +32,10 @@ def line():
 def category_spelling(name):
     return (''.join(lazy_pinyin(name)).casefold(),
             ''.join(lazy_pinyin(name, style=Style.FIRST_LETTER)).casefold())
+
+
+def category_matches(name, query):
+    return not query or any(query in value for value in (name.casefold(), *category_spelling(name)))
 
 
 def category_sort_key(category):
@@ -211,8 +215,7 @@ class LibraryView(QWidget):
         counts = Counter(m['category_id'] for m in self.store.mods(self.game))
         query = self.category_search.text().strip().casefold()
         for cat in sorted(self.store.categories(self.game), key=category_sort_key):
-            spelling, initials = category_spelling(cat['name'])
-            if query and not any(query in value for value in (cat['name'].casefold(), spelling, initials)):
+            if not category_matches(cat['name'], query):
                 continue
             count = counts[cat['id']]
             button = QPushButton(); button.setFixedHeight(68); button.setMinimumWidth(0)
@@ -365,6 +368,120 @@ class LibraryView(QWidget):
             return None
 
 
+def category_folder_icon(color):
+    pixmap = QPixmap(88, 72)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color).darker(125))
+    back = QPainterPath()
+    back.moveTo(3, 10)
+    back.quadTo(3, 6, 7, 6)
+    back.lineTo(18, 6)
+    back.lineTo(22, 11)
+    back.lineTo(37, 11)
+    back.quadTo(41, 11, 41, 15)
+    back.lineTo(41, 29)
+    back.lineTo(3, 29)
+    back.closeSubpath()
+    painter.drawPath(back)
+    painter.setBrush(QColor(color))
+    painter.drawRoundedRect(QRectF(3, 14, 38, 18), 4, 4)
+    painter.end()
+    return QIcon(pixmap)
+
+
+class CategoryPickerDialog(QDialog):
+    category_chosen = Signal(str)
+
+    def __init__(self, parent, categories, current_id, game):
+        super().__init__(parent)
+        self.setWindowTitle('选择分类')
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.resize(720, 460)
+        self.setMinimumSize(390, 300)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(12)
+        layout.addWidget(text(GAMES[game]['name'], 'sectionTitle'))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('搜索分类名称或拼音')
+        self.search.setAccessibleName('搜索分类')
+        self.search.setClearButtonEnabled(True)
+        layout.addWidget(self.search)
+
+        self.grid = QListWidget()
+        self.grid.setObjectName('categoryGrid')
+        self.grid.setAccessibleName('可选分类')
+        self.grid.setViewMode(QListView.ViewMode.IconMode)
+        self.grid.setMovement(QListView.Movement.Static)
+        self.grid.setResizeMode(QListView.ResizeMode.Adjust)
+        self.grid.setGridSize(QSize(130, 94))
+        self.grid.setIconSize(QSize(44, 36))
+        self.grid.setWordWrap(True)
+        self.grid.setMouseTracking(True)
+        self.grid.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.grid.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(self.grid, 1)
+
+        icon = category_folder_icon(theme_palette(parent.window().property('themeColor') or 'purple')['accent'])
+        for category in sorted(categories, key=category_sort_key):
+            name = category['name']
+            item = QListWidgetItem(icon, name)
+            item.setData(Qt.ItemDataRole.UserRole, category['id'])
+            item.setToolTip(name)
+            self.grid.addItem(item)
+            if category['id'] == current_id:
+                self.grid.setCurrentItem(item)
+
+        self.status = text('', 'muted', True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.hide()
+        footer = line()
+        footer.addWidget(self.status, 1)
+        cancel = QPushButton('取消')
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        footer.addWidget(cancel, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(footer)
+
+        self.grid.itemClicked.connect(self.choose_item)
+        self.grid.itemActivated.connect(self.choose_item)
+        self.search.textChanged.connect(self.filter_categories)
+        self.search.returnPressed.connect(self.select_search_result)
+        self.search.setFocus()
+
+    def filter_categories(self, value):
+        query = value.strip().casefold()
+        found = False
+        for row in range(self.grid.count()):
+            item = self.grid.item(row)
+            matches = category_matches(item.text(), query)
+            item.setHidden(not matches)
+            found |= matches
+        self.grid.scrollToTop()
+        self.show_status('没有匹配的分类' if not found else '')
+
+    def select_search_result(self):
+        visible = [self.grid.item(row) for row in range(self.grid.count()) if not self.grid.isRowHidden(row)]
+        if len(visible) == 1:
+            self.choose_item(visible[0])
+        elif visible:
+            self.grid.setCurrentItem(visible[0])
+            self.grid.setFocus()
+
+    def choose_item(self, item):
+        if self.isVisible():
+            self.category_chosen.emit(item.data(Qt.ItemDataRole.UserRole))
+
+    def show_status(self, message):
+        self.status.setText(message)
+        self.status.setVisible(bool(message))
+
+
 class ModDetailPage(QWidget):
     back_requested = Signal()
     changed = Signal()
@@ -391,18 +508,12 @@ class ModDetailPage(QWidget):
         form.addSpacing(12); self.favorite = QPushButton('☆  收藏模组'); self.favorite.setCheckable(True); self.favorite.clicked.connect(self.set_favorite); form.addWidget(self.favorite)
         form.addSpacing(12)
         form.addWidget(text('所属分类', 'muted'))
-        self.categories = QComboBox()
-        self.categories.setObjectName('categoryPicker')
-        self.categories.setAccessibleName('所属分类')
-        self.categories.setMaxVisibleItems(8)
-        picker_view = QListView()
-        picker_view.setObjectName('categoryOptions')
-        picker_view.setUniformItemSizes(True)
-        picker_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.categories.setView(picker_view)
-        self.categories.currentIndexChanged.connect(self.set_category)
-        form.addWidget(self.categories)
-        form.addWidget(text('列出当前游戏的全部自定义分类。', 'tiny', True))
+        self.category_button = QPushButton()
+        self.category_button.setObjectName('categoryPicker')
+        self.category_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.category_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.category_button.clicked.connect(self.choose_category)
+        form.addWidget(self.category_button)
         form.addStretch(); self.use_button = QPushButton('使用此模组'); self.use_button.setObjectName('primary'); self.use_button.clicked.connect(lambda: self.usage_requested.emit(self.mod_id)); form.addWidget(self.use_button)
         self.info = text('', 'muted', True); form.addWidget(self.info)
         open_folder = QPushButton('打开模组文件夹'); open_folder.clicked.connect(self.open_folder); form.addWidget(open_folder)
@@ -414,11 +525,6 @@ class ModDetailPage(QWidget):
         if not mod: return False
         self.name.setText(mod['name']); self.title.setText(mod['name'])
         self.favorite.setChecked(mod['favorite']); self.favorite.setText('★  已收藏' if mod['favorite'] else '☆  收藏模组')
-        self.categories.blockSignals(True); self.categories.clear()
-        for cat in sorted(self.store.categories(game), key=category_sort_key):
-            self.categories.addItem(cat['name'], cat['id'])
-            self.categories.setItemData(self.categories.count() - 1, cat['name'], Qt.ItemDataRole.ToolTipRole)
-        self.categories.setCurrentIndex(max(0, self.categories.findData(mod['category_id']))); self.categories.blockSignals(False)
         self.update_breadcrumb(mod['category_id'])
         active = self.store.is_enabled(game, mod_id)
         self.use_button.setText('停用此模组' if active else '使用此模组')
@@ -429,6 +535,10 @@ class ModDetailPage(QWidget):
     def update_breadcrumb(self, category_id):
         category_name = self.store.category_name(self.game, category_id)
         self.breadcrumb.setText(f'{GAMES[self.game]["short"]}  /  {category_name}')
+        short_name = self.category_button.fontMetrics().elidedText(category_name, Qt.TextElideMode.ElideRight, 194)
+        self.category_button.setText(f'{short_name}  ↗')
+        self.category_button.setAccessibleName(f'选择分类，当前为{category_name}')
+        self.category_button.setToolTip(f'选择分类 · {category_name}')
 
     def save_name(self):
         try:
@@ -443,20 +553,29 @@ class ModDetailPage(QWidget):
         except (OSError, ValueError) as exc:
             self.show_mod(self.game, self.mod_id); self.message.emit(str(exc), True)
 
-    def set_category(self, *_):
-        category_id = self.categories.currentData()
-        if not self.mod_id or category_id is None:
+    def choose_category(self):
+        game, mod_id = self.game, self.mod_id
+        mod = self.store.get(game, mod_id)
+        if not mod:
             return
-        try:
-            self.store.update(self.game, self.mod_id, category_id=category_id)
+        dialog = CategoryPickerDialog(self, self.store.categories(game), mod['category_id'], game)
+
+        def assign(category_id):
+            if category_id == mod['category_id']:
+                dialog.accept()
+                return
+            try:
+                self.store.update(game, mod_id, category_id=category_id)
+            except (OSError, ValueError) as error:
+                dialog.show_status(f'未能保存分类：{error}')
+                return
             self.update_breadcrumb(category_id)
-            self.changed.emit(); self.message.emit('所属分类已保存。', False)
-        except (OSError, ValueError) as exc:
-            mod = self.store.get(self.game, self.mod_id)
-            if mod:
-                with QSignalBlocker(self.categories):
-                    self.categories.setCurrentIndex(self.categories.findData(mod['category_id']))
-            self.message.emit(str(exc), True)
+            dialog.accept()
+            self.changed.emit()
+            self.message.emit('所属分类已保存。', False)
+
+        dialog.category_chosen.connect(assign)
+        dialog.open()
 
     def choose_preview(self):
         filename, _ = QFileDialog.getOpenFileName(self, '设置模组大图', '', '图片 (*.png *.jpg *.jpeg *.webp *.bmp)')

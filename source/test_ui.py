@@ -15,7 +15,7 @@ from test_library import archive
 from test_core import fixture
 from library_store import UNCATEGORIZED
 from appearance import THEMES, theme_palette
-from library_ui import category_sort_key, Photo
+from library_ui import category_sort_key, Photo, CategoryPickerDialog
 from updater import Release
 
 
@@ -270,8 +270,13 @@ class UiTests(unittest.TestCase):
             QTest.mouseClick(w.detail.favorite, Qt.MouseButton.LeftButton)
             category = w.store.add_category('SRMI', '角色测试')
             w.detail.show_mod('SRMI', record['id'])
-            self.assertNotEqual(w.detail.categories.findData(category['id']), -1)
-            w.detail.categories.setCurrentIndex(w.detail.categories.findData(category['id']))
+            QTest.mouseClick(w.detail.category_button, Qt.MouseButton.LeftButton)
+            dialog = w.detail.findChild(CategoryPickerDialog)
+            self.assertTrue(dialog.isVisible())
+            dialog.search.setText('角色测试')
+            QTest.keyClick(dialog.search, Qt.Key.Key_Return)
+            self.assertFalse(dialog.isVisible())
+            self.assertIn('角色测试', w.detail.category_button.text())
             image = QImage(500, 300, QImage.Format.Format_RGB32); image.fill(QColor('#a29acb')); image_path=root/'test.png'; image.save(str(image_path))
             w.detail.set_preview_file(image_path)
             self.assertFalse(w.detail.photo.original.isNull())
@@ -320,6 +325,9 @@ class UiTests(unittest.TestCase):
             for record in records:
                 w.store.update('SRMI', record['id'], favorite=True)
             target = w.store.add_category('SRMI', '角色测试')
+            for index in range(40):
+                w.store.add_category('SRMI', f'分类 {index:02}')
+            w.store.add_category('ZZMI', '角色测试异游戏')
             view = w.library_view
             view.search.setText(records[0]['name'])
             view.category_search.setText('未分类')
@@ -331,15 +339,27 @@ class UiTests(unittest.TestCase):
             self.assertEqual(scroll.value(), 500)
             moved = records[4]['id']
             w.show_detail(moved)
-            combo = w.detail.categories
-            combo.showPopup()
-            QTest.qWait(250)
-            target_index = combo.model().index(combo.findData(target['id']), 0)
-            popup = combo.view()
-            item_rect = popup.visualRect(target_index)
-            self.assertGreaterEqual(item_rect.height(), 34)
-            QTest.keyClick(popup, Qt.Key.Key_Down)
-            QTest.keyClick(popup, Qt.Key.Key_Return)
+            QTest.mouseClick(w.detail.category_button, Qt.MouseButton.LeftButton)
+            dialog = w.detail.findChild(CategoryPickerDialog)
+            QTest.qWait(80)
+            self.assertEqual(dialog.grid.count(), 42)
+            self.assertGreater(dialog.grid.verticalScrollBar().maximum(), 0)
+            first = dialog.grid.visualItemRect(dialog.grid.item(0))
+            second = dialog.grid.visualItemRect(dialog.grid.item(1))
+            self.assertGreater(second.x(), first.x())
+            self.assertEqual(first.y(), second.y())
+            dialog.search.setText('jscs')
+            QTest.qWait(80)
+            hits = [dialog.grid.item(row) for row in range(dialog.grid.count()) if not dialog.grid.isRowHidden(row)]
+            self.assertEqual([item.text() for item in hits], ['角色测试'])
+            pos = dialog.grid.visualItemRect(hits[0]).center()
+            with patch.object(w.store, 'save', side_effect=OSError('disk full')):
+                QTest.mouseClick(dialog.grid.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+                self.assertTrue(dialog.isVisible())
+                self.assertIn('未能保存分类', dialog.status.text())
+                self.assertEqual(w.store.get('SRMI', moved)['category_id'], UNCATEGORIZED)
+            QTest.mouseClick(dialog.grid.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+            self.assertFalse(dialog.isVisible())
             self.assertEqual(w.store.get('SRMI', moved)['category_id'], target['id'])
             w.back_to_category()
             QTest.qWait(100)
