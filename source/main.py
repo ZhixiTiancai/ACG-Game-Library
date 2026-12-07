@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                               QLabel, QPushButton, QFrame, QStackedWidget, QLineEdit,
                               QCheckBox, QFileDialog, QScrollArea, QSizePolicy, QSlider, QButtonGroup)
 
-from acg_core import VERSION, GAMES, Settings, app_root, inspect_installation, discover_installations, open_xxmi, LaunchCancelled
+from acg_core import (VERSION, CATEGORY_ICON_FOLDER, GAMES, Settings, app_root, inspect_installation,
+                      discover_installations, open_xxmi, LaunchCancelled)
 from library_store import LibraryStore
 from library_ui import LibraryView, ModDetailPage, Photo
 from appearance import THEMES, theme_style, theme_palette, BackgroundSurface, read_background
@@ -172,7 +173,11 @@ class Window(QMainWindow):
     def __init__(self, settings: Settings, scan=True):
         super().__init__()
         self.settings = settings
-        self.category_icons = CategoryIcons(settings.values['category_icon_source'])
+        self.category_icons = CategoryIcons(
+            settings.values['category_icon_source'],
+            settings.root / 'data' / CATEGORY_ICON_FOLDER,
+            settings.root / 'source' / CATEGORY_ICON_FOLDER,
+        )
         self.setProperty('showModPreviews', settings.values['show_mod_previews'])
         self.store = LibraryStore(Path(settings.values['library_root']))
         for game in GAMES:

@@ -11,6 +11,8 @@ import sys
 from dataclasses import dataclass
 
 VERSION = '0.8.2'
+CATEGORY_ICON_FOLDER = '图标仓'
+CATEGORY_ICON_TYPES = {'.png', '.webp', '.jpg', '.jpeg'}
 GAMES = {
     'SRMI': {'name': '崩坏：星穹铁道', 'short': '星穹铁道', 'en': 'HONKAI: STAR RAIL', 'color': '#ae9aff'},
     'ZZMI': {'name': '绝区零', 'short': '绝区零', 'en': 'ZENLESS ZONE ZERO', 'color': '#e8c36c'},

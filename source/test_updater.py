@@ -7,7 +7,7 @@ from unittest.mock import patch
 import urllib.error
 import zipfile
 
-from acg_core import VERSION
+from acg_core import CATEGORY_ICON_FOLDER, VERSION
 from release_tools import build_release
 from updater import (Release,UpdateError,Cancelled,EXE,MANIFEST,REPOSITORY,parse_release,
     check_latest,download_release,extract_package,verify_payload,file_hash,apply_update,request_url,version_tuple)
@@ -52,6 +52,23 @@ class UpdaterTests(unittest.TestCase):
         verify_payload(stage,VERSION)
         (stage/'_internal'/'runtime.dll').write_bytes(b'tampered')
         with self.assertRaises(UpdateError): verify_payload(stage,VERSION)
+
+    def test_shared_catalog_is_packaged_without_local_data(self):
+        relative = Path('SRMI', '角色小图标', '佩拉__1106.png')
+        shared = self.project / 'data' / CATEGORY_ICON_FOLDER / relative
+        shared.parent.mkdir(parents=True)
+        shared.write_bytes(b'shared image')
+        shared.with_name('private.txt').write_text('private')
+        installed = self.root / 'data' / CATEGORY_ICON_FOLDER / relative
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(b'local image')
+        self.package, self.checksum = build_release(self.built, self.base / 'release', self.project)
+        plan, _ = self.plan()
+        self.assertTrue(apply_update(plan, wait=lambda pid: None)['ok'])
+        bundled = self.root / 'source' / CATEGORY_ICON_FOLDER / relative
+        self.assertEqual(bundled.read_bytes(), b'shared image')
+        self.assertFalse(bundled.with_name('private.txt').exists())
+        self.assertEqual(installed.read_bytes(), b'local image')
 
     def test_release_metadata_versions_and_missing_assets(self):
         asset={'name':self.package.name,'size':self.package.stat().st_size,'digest':'sha256:'+file_hash(self.package),'browser_download_url':self.release().download_url}

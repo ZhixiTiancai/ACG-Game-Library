@@ -1,9 +1,12 @@
 /_internal/
-/data/
+/data/*
+!/data/图标仓/
+/source/图标仓/
 /Library/
 /dist/
 /build/
 /release/
+/release-manifest.json
 *.exe
 *.lnk
 __pycache__/
