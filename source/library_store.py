@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from hashlib import sha256
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -12,13 +13,14 @@ import uuid
 import zipfile
 
 from acg_core import GAMES
+from category_icons import CategoryIcons, SHARED_ICON_FOLDER, decode_shared_icon
 from deployment import create_link, remove_link, matches_link, is_link
 from preview_images import save_portrait
 
 UNCATEGORIZED = 'uncategorized'
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
 CATEGORY_FILE_FORMAT = 'acg-game-library-categories'
-CATEGORY_FILE_LIMIT = 1024 * 1024
+CATEGORY_FILE_LIMIT = 64 * 1024 * 1024
 
 
 def category_label(name):
@@ -28,6 +30,15 @@ def category_label(name):
     if not name or len(name) > 40:
         raise ValueError('分类名称须为 1–40 个字符。')
     return name
+
+
+def write_share_file(destination, payload):
+    temporary = destination.with_name(f'.acg-categories-{uuid.uuid4().hex}.tmp')
+    try:
+        temporary.write_bytes(payload)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class LibraryStore:
@@ -170,34 +181,39 @@ class LibraryStore:
             raise
         return len(moved)
 
-    def export_categories(self, destination):
-        groups = {}
+    def export_categories(self, destination, catalog=None):
+        groups, icons = {}, {}
+        catalog = catalog or CategoryIcons(library_root=self.base)
         for game in GAMES:
             categories = self.categories(game)
             if game in self.errors:
                 raise ValueError(self.errors[game])
             groups[game] = [category['name'] for category in categories
                             if category['id'] != UNCATEGORIZED]
-        payload = json.dumps({'format': CATEGORY_FILE_FORMAT, 'version': 1, 'categories': groups},
-                             ensure_ascii=False, indent=2).encode('utf-8')
+            for category in categories:
+                if category.get('icon'):
+                    try:
+                        image = catalog.encode(game, category['icon'])
+                    except (OSError, ValueError) as error:
+                        raise ValueError(f'{game}「{category["name"]}」的图标无法导出。{error}') from error
+                    icons.setdefault(game, {})[category['name']] = image
+        document = {'format': CATEGORY_FILE_FORMAT, 'version': 1, 'categories': groups}
+        if icons:
+            document['icons'] = icons
+        payload = json.dumps(document, ensure_ascii=False, indent=2).encode('utf-8')
         if len(payload) > CATEGORY_FILE_LIMIT:
-            raise ValueError('分类文件不能超过 1 MB。')
+            raise ValueError('分类文件不能超过 64 MB。')
         destination = Path(destination)
         if destination.name.casefold() in {'.acg-library.json', 'settings.json'}:
             raise ValueError('请为分类分享文件选择其他名称。')
-        temporary = destination.with_name(f'.acg-categories-{uuid.uuid4().hex}.tmp')
-        try:
-            temporary.write_bytes(payload)
-            os.replace(temporary, destination)
-        finally:
-            temporary.unlink(missing_ok=True)
+        write_share_file(destination, payload)
         return sum(map(len, groups.values()))
 
     def import_categories(self, source):
         with Path(source).open('rb') as stream:
             payload = stream.read(CATEGORY_FILE_LIMIT + 1)
         if len(payload) > CATEGORY_FILE_LIMIT:
-            raise ValueError('分类文件不能超过 1 MB。')
+            raise ValueError('分类文件不能超过 64 MB。')
         try:
             document = json.loads(payload.decode('utf-8-sig'))
         except (ValueError, RecursionError) as error:
@@ -207,40 +223,83 @@ class LibraryStore:
                 or not isinstance(document.get('categories'), dict)):
             raise ValueError('这不是受支持的 ACG Game Library 分类文件。')
 
+        groups, icons = document['categories'], document.get('icons', {})
+        if (not isinstance(icons, dict) or not (groups.keys() | icons.keys()) <= GAMES.keys()
+                or any(not isinstance(names, list) for names in groups.values())
+                or any(not isinstance(images, dict) for images in icons.values())):
+            raise ValueError('分类文件中的游戏、分类列表或图标无效。')
+
         pending = {}
         skipped = 0
-        for game, names in document['categories'].items():
-            if game not in GAMES or not isinstance(names, list):
-                raise ValueError('分类文件中的游戏或分类列表无效。')
+        for game in dict.fromkeys([*groups, *icons]):
             categories = self.categories(game)
             if game in self.errors:
                 raise ValueError(self.errors[game])
-            known = {category['name'].strip().casefold() for category in categories}
-            pending[game] = []
-            for value in names:
-                name = category_label(value)
+            known = {category['name'].strip().casefold(): category for category in categories}
+            existing_count = len(categories)
+            existing_ids = {category['id'] for category in categories}
+            default_key = next(category['name'].casefold() for category in categories
+                               if category['id'] == UNCATEGORIZED)
+            names = [category_label(name) for name in groups.get(game, [])]
+            for name in names:
                 name.encode('utf-8')
                 key = name.casefold()
                 if key in known:
                     skipped += 1
                     continue
-                known.add(key)
-                pending[game].append({'id': uuid.uuid4().hex, 'name': name})
+                category = {'id': uuid.uuid4().hex, 'name': name}
+                known[key] = category
+                categories.append(category)
 
-        added = 0
-        for game, new_categories in pending.items():
-            if not new_categories:
+            named_keys = {name.casefold() for name in names}
+            shared_keys = named_keys | {default_key}
+            files, filled = {}, 0
+            for name, encoded in icons.get(game, {}).items():
+                key = category_label(name).casefold()
+                if key not in shared_keys:
+                    raise ValueError('分类文件包含未对应到分类的图标。')
+                data = decode_shared_icon(encoded)
+                category = known[key]
+                if category.get('icon'):
+                    continue
+                filename = sha256(data).hexdigest() + '.png'
+                files[filename] = data
+                category['icon'] = f'{SHARED_ICON_FOLDER}/{filename}'
+                if category['id'] in existing_ids:
+                    filled += 1
+                    skipped -= key in named_keys
+            pending[game] = categories, files, len(categories) - existing_count, filled
+
+        added = filled_icons = 0
+        for game, (categories, files, new_count, filled) in pending.items():
+            if not new_count and not files:
                 continue
-            categories = self.load(game)['categories']
-            previous_length = len(categories)
-            categories.extend(new_categories)
+            record = self.load(game)
+            previous = record['categories']
             try:
+                self._save_shared_icons(game, files)
+                record['categories'] = categories
                 self.save(game)
             except (OSError, ValueError) as error:
-                del categories[previous_length:]
+                record['categories'] = previous
                 raise ValueError(f'已导入 {added} 个分类。保存 {game} 失败，可重新导入：{error}') from error
-            added += len(new_categories)
-        return added, skipped
+            added += new_count
+            filled_icons += filled
+        return added, filled_icons, skipped
+
+    def _save_shared_icons(self, game, files):
+        if not files:
+            return
+        folder = self.game_path(game) / SHARED_ICON_FOLDER
+        if is_link(folder):
+            raise ValueError('分类图标目录是链接，无法导入。')
+        folder.mkdir(parents=True, exist_ok=True)
+        for filename, data in files.items():
+            destination = folder / filename
+            if is_link(destination):
+                raise ValueError('分类图标文件是链接，无法导入。')
+            if not destination.exists() or destination.stat().st_size != len(data) or destination.read_bytes() != data:
+                write_share_file(destination, data)
 
     def get(self, game, mod_id):
         return next((copy.deepcopy(m) for m in self.load(game)['mods'] if m['id'] == mod_id), None)

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import sys
 from pathlib import Path
@@ -25,7 +26,7 @@ class UiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyle('Fusion'); cls.app.setStyleSheet(STYLE)
 
-    def test_category_icon_selection_syncs_both_views_and_stays_local(self):
+    def test_category_icon_selection_and_sharing_sync_both_views(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             settings = Settings(root)
@@ -73,8 +74,40 @@ class UiTests(unittest.TestCase):
             self.assertEqual(chosen.icon().pixmap(32, 32).toImage().pixelColor(16, 16).name(), '#cb4350')
             picker.reject()
             sharing = root / 'share.json'
-            w.store.export_categories(sharing)
+            w.store.set_category_icon('SRMI', UNCATEGORIZED, '头像/演示__1.png')
+            w.store.add_category('SRMI', '第二分类')
+            new_category = w.store.add_category('SRMI', '第三分类')
+            w.store.set_category_icon('SRMI', new_category['id'], '头像/演示__1.png')
+            with patch('main.QFileDialog.getSaveFileName', return_value=(str(sharing), '')):
+                w.export_categories()
+            document = json.loads(sharing.read_text(encoding='utf8'))
+            self.assertEqual(set(document), {'format', 'version', 'categories', 'icons'})
+            self.assertEqual(set(document['icons']['SRMI']), {'未分类', '测试分类', '第三分类'})
             self.assertNotIn('演示__1.png', sharing.read_text(encoding='utf8'))
+
+            receiver_settings = Settings(root / 'fresh')
+            receiver = Window(receiver_settings, scan=False)
+            existing = receiver.store.add_category('SRMI', '测试分类')
+            keep = receiver.store.add_category('SRMI', '第三分类')
+            receiver.store.set_category_icon('SRMI', keep['id'], '头像/已有图标.png')
+            with patch('main.QFileDialog.getOpenFileName', return_value=(str(sharing), '')):
+                receiver.import_categories()
+            categories = receiver.store.categories('SRMI')
+            self.assertEqual([cat['name'] for cat in categories], ['未分类', '测试分类', '第三分类', '第二分类'])
+            self.assertEqual(categories[1]['id'], existing['id'])
+            self.assertEqual(categories[0]['icon'], categories[1]['icon'])
+            self.assertEqual(categories[2]['icon'], '头像/已有图标.png')
+            self.assertEqual(receiver.store.mods('SRMI'), [])
+            self.assertEqual(receiver.store.import_categories(sharing), (0, 0, 3))
+            receiver.close()
+            receiver = Window(receiver_settings, scan=False)
+            icon = receiver.category_icons.icon('SRMI', receiver.store.categories('SRMI')[1]['icon'])
+            self.assertEqual(icon.pixmap(32, 32).toImage().pixelColor(16, 16).name(), '#cb4350')
+            card = receiver.library_view.category_buttons[existing['id']]
+            self.assertTrue(any(label.pixmap() and not label.pixmap().isNull()
+                                for label in card.findChildren(QLabel)))
+            receiver.close()
+
             reloaded = type(w.store)(w.store.base)
             self.assertEqual(reloaded.categories('SRMI')[1]['icon'], '头像/演示__1.png')
             view.reset_category_icon('SRMI', category['id'])

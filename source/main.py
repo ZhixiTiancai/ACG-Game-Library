@@ -173,13 +173,14 @@ class Window(QMainWindow):
     def __init__(self, settings: Settings, scan=True):
         super().__init__()
         self.settings = settings
+        self.store = LibraryStore(Path(settings.values['library_root']))
         self.category_icons = CategoryIcons(
             settings.values['category_icon_source'],
             settings.root / 'data' / CATEGORY_ICON_FOLDER,
             settings.root / 'source' / CATEGORY_ICON_FOLDER,
+            library_root=self.store.base,
         )
         self.setProperty('showModPreviews', settings.values['show_mod_previews'])
-        self.store = LibraryStore(Path(settings.values['library_root']))
         for game in GAMES:
             self.store.normalize_library(game)
             try: self.store.refresh_from_disk(game)
@@ -354,7 +355,7 @@ class Window(QMainWindow):
         self.category_import_button.clicked.connect(self.import_categories)
         head.addWidget(self.category_import_button)
         layout.addLayout(head)
-        layout.addWidget(label('分享各游戏的分类名称。导入会补充缺少的分类并跳过同名分类。', 'muted', True))
+        layout.addWidget(label('分享各游戏的分类名称和图标。导入会新增分类，也会为同名但尚未选图的分类补上图标。', 'muted', True))
         self.update_panel=UpdatePanel(self.settings,self.persist)
         self.update_panel.message.connect(self.notify); self.update_panel.installing.connect(self.close)
         contents.addWidget(self.update_panel)
@@ -404,21 +405,21 @@ class Window(QMainWindow):
             self, '导出分类', 'ACG-分类.json', '分类文件 (*.json)')
         if filename:
             try:
-                count = self.store.export_categories(filename)
+                count = self.store.export_categories(filename, self.category_icons)
             except (OSError, ValueError) as error:
                 self.notify(f'导出分类失败：{error}', True)
             else:
-                self.notify(f'已导出 {count} 个分类。')
+                self.notify(f'已导出 {count} 个自定义分类及关联图标。')
 
     def import_categories(self):
         filename, _ = QFileDialog.getOpenFileName(self, '导入分类', '', '分类文件 (*.json)')
         if filename:
             try:
-                added, skipped = self.store.import_categories(filename)
+                added, filled, skipped = self.store.import_categories(filename)
             except (OSError, ValueError) as error:
                 self.notify(f'导入分类未完成：{error}', True)
             else:
-                self.notify(f'已导入 {added} 个分类，跳过 {skipped} 个同名分类。')
+                self.notify(f'已新增 {added} 个分类，为 {filled} 个已有分类补上图标，跳过 {skipped} 个同名分类。')
             self.library_view.render_categories()
 
     def apply_appearance(self):
@@ -603,6 +604,7 @@ class Window(QMainWindow):
             self.settings.values['library_root'] = path
             if self.persist(): self.notify('本地库位置已保存，原文件未迁移。')
             self.store = LibraryStore(Path(path))
+            self.category_icons.library_root = self.store.base
             for game in GAMES:
                 self.store.normalize_library(game)
                 try: self.store.refresh_from_disk(game)

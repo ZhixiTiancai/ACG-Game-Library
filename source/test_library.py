@@ -32,7 +32,7 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.store.add_category('SRMI', '知更鸟')
         self.assertEqual(len(LibraryStore(self.store.base).categories('SRMI')), 2)
 
-    def test_category_sharing_round_trip_only_exports_names(self):
+    def test_category_sharing_without_icons_keeps_the_original_format(self):
         robin = self.store.import_zip('SRMI', archive(self.root / 'sample.zip'))
         original = self.store.add_category('SRMI', '角色')
         self.store.update('SRMI', robin['id'], category_id=original['id'], favorite=True)
@@ -46,8 +46,8 @@ class LibraryTests(unittest.TestCase):
 
         receiving = LibraryStore(self.root / 'receiving')
         existing = receiving.add_category('EFMI', 'saber')
-        self.assertEqual(receiving.import_categories(sharing_file), (2, 1))
-        self.assertEqual(receiving.import_categories(sharing_file), (0, 3))
+        self.assertEqual(receiving.import_categories(sharing_file), (2, 0, 1))
+        self.assertEqual(receiving.import_categories(sharing_file), (0, 0, 3))
         self.assertEqual(receiving.categories('EFMI')[1], existing)
         self.assertEqual(receiving.mods('SRMI'), [])
         self.assertEqual(LibraryStore(receiving.base).categories('SRMI')[1]['name'], '角色')
@@ -57,6 +57,19 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             receiving.import_categories(sharing_file)
         self.assertEqual([cat['name'] for cat in receiving.categories('SRMI')], ['未分类', '角色'])
+
+    def test_import_rejects_an_invalid_icon_before_saving_other_games(self):
+        sharing_file = self.root / '分类.json'
+        sharing_file.write_text(json.dumps({
+            'format': 'acg-game-library-categories',
+            'version': 1,
+            'categories': {'SRMI': ['角色'], 'ZZMI': ['界面']},
+            'icons': {'ZZMI': {'界面': 'bm90LWFuLWltYWdl'}},
+        }), encoding='utf8')
+        with self.assertRaisesRegex(ValueError, '分类图标'):
+            self.store.import_categories(sharing_file)
+        self.assertFalse(self.store.game_path('SRMI').exists())
+        self.assertFalse(self.store.game_path('ZZMI').exists())
 
     def test_rename_and_delete_category_preserve_mod_and_deployment(self):
         record = self.store.import_zip('SRMI', archive(self.root / 'sample.zip'))
